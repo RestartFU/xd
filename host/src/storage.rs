@@ -4626,6 +4626,16 @@ impl StateStore {
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
             (0, messages)
+        } else if requested_limit > 0 && requested_offset.is_none() {
+            let mut statement = database.prepare(
+                "SELECT id, role, content, created_at, label FROM messages \
+                 WHERE chat_id = ? AND id <= ? ORDER BY id DESC LIMIT ?",
+            )?;
+            let mut messages = statement
+                .query_map(params![chat_id, through, limit], message_from_page_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            messages.reverse();
+            ((total - limit).max(0), messages)
         } else {
             let offset = if let Some(offset) = requested_offset {
                 offset.min(total)
@@ -15625,6 +15635,77 @@ mod tests {
             .messages(&json!({"chat": "chat-1", "before": 2}))
             .unwrap_err();
         assert!(unbounded_cursor.to_string().contains("positive limit"));
+    }
+
+    #[test]
+    fn pages_latest_messages_with_sparse_ids_and_snapshot_boundaries() {
+        let fixture = Fixture::new();
+        let database = Connection::open(&fixture.database).unwrap();
+        fixture.schema(&database);
+        fixture.insert_chat(&database, "chat-1", "folder");
+        fixture.insert_chat(&database, "chat-2", "folder");
+        for (id, chat) in [
+            (2, "chat-1"),
+            (11, "chat-2"),
+            (17, "chat-1"),
+            (25, "chat-2"),
+            (41, "chat-1"),
+            (50, "chat-2"),
+            (i64::MAX - 8, "chat-1"),
+            (i64::MAX, "chat-1"),
+        ] {
+            database
+                .execute(
+                    "INSERT INTO messages (id, chat_id, role, content, created_at) \
+                     VALUES (?, ?, 'user', 'message', 0)",
+                    params![id, chat],
+                )
+                .unwrap();
+        }
+        drop(database);
+
+        let store = StateStore::open(&fixture.database, &fixture.workspaces).unwrap();
+        for (through, limit, offset, ids, total, last_id, page_offset, has_older, has_newer) in [
+            (
+                None,
+                2,
+                None,
+                vec![i64::MAX - 8, i64::MAX],
+                5,
+                i64::MAX,
+                3,
+                true,
+                false,
+            ),
+            (Some(41), 2, None, vec![17, 41], 3, 41, 1, true, false),
+            (Some(50), 2, None, vec![17, 41], 3, 41, 1, true, false),
+            (Some(0), 2, None, vec![], 0, 0, 0, false, false),
+            (Some(17), 150, None, vec![2, 17], 2, 17, 0, false, false),
+            (Some(41), 2, Some(0), vec![2, 17], 3, 41, 0, false, true),
+            (Some(41), 2, Some(20), vec![], 3, 41, 3, false, false),
+            (Some(41), 0, None, vec![2, 17, 41], 3, 41, 0, false, false),
+        ] {
+            let mut request = json!({"chat": "chat-1", "limit": limit});
+            if let Some(through) = through {
+                request["_through_id"] = json!(through);
+            }
+            if let Some(offset) = offset {
+                request["offset"] = json!(offset);
+            }
+            let page = store.messages(&request).unwrap();
+            let message_ids: Vec<_> = page["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["id"].as_i64().unwrap())
+                .collect();
+            assert_eq!(message_ids, ids, "{request}");
+            assert_eq!(page["total_messages"], total, "{request}");
+            assert_eq!(page["last_message_id"], last_id, "{request}");
+            assert_eq!(page["offset"], page_offset, "{request}");
+            assert_eq!(page["has_older"], has_older, "{request}");
+            assert_eq!(page["has_newer"], has_newer, "{request}");
+        }
     }
 
     #[cfg(unix)]
