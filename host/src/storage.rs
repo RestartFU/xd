@@ -4703,13 +4703,13 @@ impl StateStore {
         )?;
         let results = statement
             .query_map(params![query, MAX_SEARCH_RESULTS], |row| {
-                let content: String = row.get(4)?;
+                let content = row.get_ref(4)?.as_str()?;
                 Ok(json!({
                     "id": row.get::<_, i64>(0)?,
                     "chat": row.get::<_, String>(1)?,
                     "title": row.get::<_, String>(2)?,
                     "role": row.get::<_, String>(3)?,
-                    "snippet": search_snippet(&content),
+                    "snippet": search_snippet(content),
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -12833,15 +12833,26 @@ fn search_query(text: &str) -> Option<String> {
 }
 
 fn search_snippet(content: &str) -> String {
-    let flattened = content.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flattened.chars().count() <= SEARCH_SNIPPET_CHARS {
-        return flattened;
+    let mut snippet = String::with_capacity(content.len().min(SEARCH_SNIPPET_CHARS));
+    let mut remaining = SEARCH_SNIPPET_CHARS;
+    let mut space = false;
+    for ch in content.chars() {
+        if ch.is_whitespace() {
+            space = !snippet.is_empty();
+            continue;
+        }
+        if space && remaining > 0 {
+            snippet.push(' ');
+            remaining -= 1;
+        }
+        if remaining == 0 {
+            snippet.push('…');
+            break;
+        }
+        snippet.push(ch);
+        remaining -= 1;
+        space = false;
     }
-    let mut snippet = flattened
-        .chars()
-        .take(SEARCH_SNIPPET_CHARS)
-        .collect::<String>();
-    snippet.push('…');
     snippet
 }
 
@@ -14878,9 +14889,21 @@ mod tests {
             Some("\"alpha\"* \"quoted\"\"word\"*".into())
         );
         assert_eq!(search_query(" \n\t "), None);
-        let snippet = search_snippet(&format!("{}\nrest", "x".repeat(125)));
-        assert_eq!(snippet.chars().count(), SEARCH_SNIPPET_CHARS + 1);
-        assert!(snippet.ends_with('…'));
+        assert_eq!(search_snippet(" \n\t "), "");
+        assert_eq!(search_snippet("  one\t\u{2003}two\n"), "one two");
+        let prefix = "界".repeat(SEARCH_SNIPPET_CHARS - 1);
+        assert_eq!(
+            search_snippet(&format!("{prefix}a \n")),
+            format!("{prefix}a")
+        );
+        assert_eq!(
+            search_snippet(&format!("{prefix}ab")),
+            format!("{prefix}a…")
+        );
+        assert_eq!(
+            search_snippet(&format!("{prefix}\n b")),
+            format!("{prefix} …")
+        );
     }
 
     #[test]
