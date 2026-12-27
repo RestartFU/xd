@@ -1901,7 +1901,17 @@ mod tests {
 
         let path = std::env::temp_dir().join(format!("xd-queue-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // Shrink the backlog so the queue fills before the process runs out of descriptors.
+        let backlog = 4;
+        // SAFETY: the listener owns the live descriptor throughout the call.
+        let result = unsafe { libc::listen(listener.as_raw_fd(), backlog) };
+        assert_eq!(
+            result,
+            0,
+            "listen failed: {}",
+            std::io::Error::last_os_error()
+        );
         // Connect without accepting until the queue refuses more.
         let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         address.sun_family = libc::AF_UNIX as libc::sa_family_t;
@@ -1909,7 +1919,8 @@ mod tests {
             *slot = *byte as libc::c_char;
         }
         let mut waiting = Vec::new();
-        let full = (0..100_000).any(|_| {
+        // Linux can queue one more connection than the backlog before refusing the next.
+        let full = (0..(backlog + 2)).any(|_| {
             let fd =
                 unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0) };
             assert!(fd >= 0);
