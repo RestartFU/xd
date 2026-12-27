@@ -5,8 +5,7 @@
 # display support data + launcher). The host supplies its glibc and graphics
 # driver so those two tightly coupled parts of the platform always agree.
 
-# --- GPUI desktop ----------------------------------------------------------
-FROM rust:1.95-slim-trixie@sha256:28846ec5a6bcfcddb93f403ba7071bd579787852b2f2ac3839965620e8bd9456 AS gpui-toolchain
+FROM rust:1.95-slim-trixie@sha256:28846ec5a6bcfcddb93f403ba7071bd579787852b2f2ac3839965620e8bd9456 AS rust-base
 
 ENV PATH="/usr/local/cargo/bin:${PATH}"
 
@@ -56,6 +55,8 @@ RUN rustup component add rustfmt clippy \
       tmux \
  && rm -rf /var/lib/apt/lists/*
 
+FROM rust-base AS gpui-toolchain
+
 # Chromium for the Linux browser, through CEF. Its version must match the `cef`
 # crate in desktop/Cargo.toml. The crate expects Release and Resources flattened
 # and recognizes a distribution by archive.json; otherwise it downloads its own,
@@ -78,7 +79,12 @@ RUN curl -fsSL --retry 3 -o /tmp/cef.tar.bz2 \
 ARG BUILD_JOBS=1
 ENV CARGO_BUILD_JOBS=$BUILD_JOBS
 
-FROM gpui-toolchain AS terminal-core-source
+FROM rust-base AS rust-toolchain
+
+ARG BUILD_JOBS=1
+ENV CARGO_BUILD_JOBS=$BUILD_JOBS
+
+FROM rust-toolchain AS terminal-core-source
 
 WORKDIR /src/terminal-core
 COPY terminal-core/Cargo.toml terminal-core/Cargo.lock ./
@@ -100,7 +106,7 @@ RUN cargo fmt --check \
  && cargo clippy --locked --all-targets -- -D warnings \
  && touch /terminal-core-clippy-passed
 
-FROM gpui-toolchain AS transport-core-clippy
+FROM rust-toolchain AS transport-core-clippy
 
 WORKDIR /src/transport-core
 COPY transport-core/Cargo.toml transport-core/Cargo.lock ./
@@ -147,7 +153,7 @@ ENV XD_COMMIT=$XD_COMMIT
 RUN cargo build --locked --release \
  && test -x target/release/xd-desktop
 
-FROM gpui-toolchain AS rust-host-source
+FROM rust-toolchain AS rust-host-source
 
 WORKDIR /src/host
 COPY host/Cargo.toml host/Cargo.lock ./
