@@ -298,32 +298,61 @@ p.communicate(b'done\n')
 
     #[test]
     fn walks_only_the_process_tree_and_agrees_with_a_full_scan() {
+        use std::io::{BufRead, BufReader, ErrorKind};
         use std::process::{Command, Stdio};
-        // A grandchild under a shell, so the walk has to go two levels down.
-        let mut shell = Command::new("sh")
-            .args(["-c", "sleep 30 & echo $!; wait"])
+
+        let mut wrapper = Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import subprocess, sys
+with subprocess.Popen(
+    ['claude', '-p', '-c', 'read -r line'], executable='/bin/bash', stdin=subprocess.PIPE
+) as child:
+    print(child.pid, flush=True)
+    sys.stdin.read()
+"#,
+            ])
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let mut line = String::new();
-        std::io::BufRead::read_line(
-            &mut std::io::BufReader::new(shell.stdout.take().unwrap()),
-            &mut line,
-        )
-        .unwrap();
-        let grandchild: u32 = line.trim().parse().unwrap();
+        let ready = BufReader::new(wrapper.stdout.take().unwrap()).read_line(&mut line);
+        let wrapper_pid = wrapper.id();
         let root = std::process::id();
-        let walked = descendants(root).expect("this kernel lists each thread's children");
-        let scanned = Tracker::default().scan_descendants(root).unwrap();
-        assert!(walked.contains(&shell.id()));
-        assert!(walked.contains(&grandchild));
-        assert!(!walked.contains(&1), "nothing outside the tree");
-        for pid in [root, shell.id(), grandchild] {
-            assert!(scanned.contains(&pid));
+        let children = std::fs::read_to_string(format!("/proc/{root}/task/{root}/children"));
+        let walked = descendants(root);
+        let mut tracker = Tracker::default();
+        let scanned = tracker.scan_descendants(root);
+        let polled = tracker.poll(root);
+
+        assert!(wrapper.wait().unwrap().success());
+        ready.unwrap();
+        let grandchild: u32 = line.trim().parse().unwrap();
+        let expected = HashSet::from([root, wrapper_pid, grandchild]);
+        let scanned = scanned.expect("the full scan should succeed");
+        assert!(expected.is_subset(&scanned), "incomplete scan: {scanned:?}");
+        assert!(!scanned.contains(&1), "nothing outside the tree");
+        match children {
+            Ok(_) => {
+                let walked = walked.expect("the kernel exposes the root's children file");
+                assert!(expected.is_subset(&walked), "incomplete walk: {walked:?}");
+                assert!(!walked.contains(&1), "nothing outside the tree");
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                assert!(walked.is_none(), "walk without a children file: {walked:?}");
+            }
+            Err(error) => panic!("could not read the root's children file: {error}"),
         }
-        let _ = shell.kill();
-        let _ = shell.wait();
-        let _ = Command::new("kill").arg(grandchild.to_string()).status();
+        let (started, _) = polled.expect("the tracker should snapshot the process tree");
+        let key = format!("process:{grandchild}:");
+        assert!(
+            started
+                .iter()
+                .any(|(id, agent)| id.starts_with(&key) && agent.provider == "Claude"),
+            "grandchild not tracked: {started:?}"
+        );
     }
 
     #[test]
