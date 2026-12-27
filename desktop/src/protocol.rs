@@ -50,10 +50,9 @@ impl ProtocolCodec {
     }
 
     pub fn encode_request(&mut self, request: Value) -> Result<(u64, Vec<u8>), ProtocolError> {
-        let mut body = request
-            .as_object()
-            .cloned()
-            .ok_or(ProtocolError::RequestNotObject)?;
+        let Value::Object(mut body) = request else {
+            return Err(ProtocolError::RequestNotObject);
+        };
         let valid_operation = body
             .get("op")
             .and_then(Value::as_str)
@@ -82,10 +81,9 @@ impl ProtocolCodec {
 
         let value: Value = serde_json::from_slice(line)
             .map_err(|error| ProtocolError::InvalidJson(error.to_string()))?;
-        let body = value
-            .as_object()
-            .cloned()
-            .ok_or(ProtocolError::UnknownFrame)?;
+        let Value::Object(body) = value else {
+            return Err(ProtocolError::UnknownFrame);
+        };
 
         if let Some(name) = body.get("event").and_then(Value::as_str) {
             return Ok(Some(Frame::Event {
