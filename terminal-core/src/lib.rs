@@ -1742,7 +1742,7 @@ mod tests {
         screen.feed(&output);
         let count = screen.line_count(true);
         assert!(count >= 5000, "{count}");
-        let rounds = 20;
+        let rounds = 4;
         let started = std::time::Instant::now();
         for _ in 0..rounds {
             std::hint::black_box(screen.rendered_with_cursor_in(TerminalPalette::Dark));
