@@ -238,6 +238,9 @@ impl Drop for Daemon {
                 "daemon stderr:\n{}",
                 fs::read_to_string(self.root.join("daemon-stderr.log")).unwrap_or_default()
             );
+            if let Ok(log) = fs::read_to_string(self.root.join("daemon.log")) {
+                eprintln!("autostart daemon stderr:\n{log}");
+            }
         }
         if let Ok(mut stream) = UnixStream::connect(&self.socket) {
             let _ = stream.write_all(b"{\"op\":\"daemon-stop\"}\n");
@@ -1386,7 +1389,12 @@ fn bridges_autostart_one_daemon_and_preserve_pairing_after_restart() {
     assert!(start.elapsed() < Duration::from_secs(1));
 }
 
+// Leave time for the first bridge to register on a loaded runner: the absence
+// timer starts before the daemon accepts its first connection.
+const APP_CLOSE_TEST_GRACE: Duration = Duration::from_secs(3);
+
 /// A bridge on `root`'s data, run as the xd app's when `app` is set.
+#[track_caller]
 fn bridge(
     root: &Path,
     app: bool,
@@ -1397,7 +1405,10 @@ fn bridge(
     let mut command = Command::new(env!("CARGO_BIN_EXE_xd-host"));
     command
         .env("XD_DISABLE_AUTO_UPDATE", "1")
-        .env("XD_APP_CLOSE_GRACE_MS", "300")
+        .env(
+            "XD_APP_CLOSE_GRACE_MS",
+            APP_CLOSE_TEST_GRACE.as_millis().to_string(),
+        )
         .env_remove("XD_APP_BRIDGE")
         .args(["stdio", "--data"])
         .arg(root)
@@ -1432,6 +1443,7 @@ fn assert_stops(daemon: &Daemon) {
 
 #[test]
 fn a_daemon_the_app_started_stops_once_no_app_is_left() {
+    let past_grace = APP_CLOSE_TEST_GRACE + Duration::from_millis(500);
     let mut daemon = Daemon::start();
     daemon.child.kill().unwrap();
     daemon.child.wait().unwrap();
@@ -1452,11 +1464,10 @@ fn a_daemon_the_app_started_stops_once_no_app_is_left() {
     // Another app window and a plain client connect too.
     let (mut second, mut second_client) = bridge(&root, true);
     let mut plain = daemon.client();
-    thread::sleep(Duration::from_millis(800));
     first.kill().unwrap();
     first.wait().unwrap();
     // Past the grace period, the other window still holds it.
-    thread::sleep(Duration::from_millis(800));
+    thread::sleep(past_grace);
     assert_eq!(second_client.call(json!({"op":"ping"}))["ok"], true);
     assert_eq!(plain.call(json!({"op":"ping"}))["ok"], true);
     // Closing the last one stops it, even with a plain client still connected.
@@ -1473,7 +1484,7 @@ fn a_daemon_the_app_started_stops_once_no_app_is_left() {
     app.wait().unwrap();
     plain_bridge.kill().unwrap();
     plain_bridge.wait().unwrap();
-    thread::sleep(Duration::from_millis(800));
+    thread::sleep(past_grace);
     assert!(daemon.answers(), "a daemon started without the app stopped");
 }
 
