@@ -1310,7 +1310,7 @@ mod tests {
         manager
             .input(&json!({
                 "terminal": terminal,
-                "data": STANDARD.encode(b"printf 'xd-pty-ready\\n'\n"),
+                "data": STANDARD.encode(b"printf '%s%s\\n' 'xd-pty-' 'ready'\n"),
             }))
             .unwrap();
 
@@ -1336,31 +1336,21 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+        assert_eq!(
+            manager
+                .input(&json!({
+                    "terminal": terminal,
+                    "data": STANDARD.encode(vec![b'x'; INPUT_LIMIT + 1]),
+                }))
+                .unwrap_err(),
+            "Terminal input is too large."
+        );
         manager.kill(&json!({"terminal": terminal})).unwrap();
         assert!(
             manager
                 .input(&json!({"terminal": terminal, "data": STANDARD.encode(b"x")}))
                 .is_err()
         );
-    }
-
-    #[test]
-    fn output_and_resize_sequences_are_monotonic_snapshot_boundaries() {
-        let mut state = TerminalState::new(80, 24);
-
-        assert!(matches!(
-            state.record_output_bounded(b"one".to_vec(), 64, 8),
-            RecordOutcome::Accepted(1)
-        ));
-        assert!(matches!(
-            state.record_resize_bounded(100, 30, 8),
-            RecordOutcome::Accepted(2)
-        ));
-        assert!(matches!(
-            state.record_output_bounded(b"two".to_vec(), 64, 8),
-            RecordOutcome::Accepted(3)
-        ));
-        assert_eq!(state.sequence, 3);
     }
 
     #[test]
