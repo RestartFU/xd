@@ -23015,7 +23015,12 @@ impl XdDesktop {
     /// pull request, how its checks stand overall, and each check, always
     /// shown, since following them is what the card is for. It opens the
     /// pull request's checks.
-    fn render_ci_card(colors: ThemeColors, card: ActivityCard, index: usize) -> gpui::AnyElement {
+    fn render_ci_card(
+        colors: ThemeColors,
+        card: ActivityCard,
+        index: usize,
+        keys: &KeyTargets,
+    ) -> gpui::AnyElement {
         let tone = |kind: ActivityKind| match kind {
             ActivityKind::Running => colors.working,
             ActivityKind::Success => colors.done,
@@ -23023,7 +23028,7 @@ impl XdDesktop {
             ActivityKind::Finished => colors.faint,
         };
         let failed = card.kind == ActivityKind::Failure;
-        let url = card.url.clone();
+        let url = card.url;
         let checks = card
             .items
             .into_iter()
@@ -23091,8 +23096,18 @@ impl XdDesktop {
                     .items_center()
                     .gap_2()
                     .when_some(url, |head, url| {
+                        let key_url = url.clone();
                         head.cursor_pointer()
                             .on_click(move |_, window, cx| open_clicked_link(&url, window, cx))
+                            .key_reach(
+                                keys,
+                                KeyLayer::Page,
+                                format!("ci-card-head:{index}"),
+                                None,
+                                FOCUS_RING_RADIUS,
+                                colors,
+                                move |this, window, cx| this.open_browser_url(&key_url, window, cx),
+                            )
                     })
                     .child(
                         div()
@@ -23886,6 +23901,7 @@ impl XdDesktop {
         colors: ThemeColors,
         report: activity::CiReport,
         index: usize,
+        keys: &KeyTargets,
     ) -> gpui::AnyElement {
         let (label, tone) = match report.outcome {
             activity::CiOutcome::Passed => ("CI passed", colors.done),
@@ -23893,6 +23909,7 @@ impl XdDesktop {
             activity::CiOutcome::Stopped => ("Stopped watching CI", colors.faint),
         };
         let checks = format!("{}/checks", report.url);
+        let key_url = checks.clone();
         div()
             .id(("ci-report", index))
             .w_full()
@@ -23920,6 +23937,15 @@ impl XdDesktop {
                             .text_color(rgb(colors.text))
                     })
                     .on_click(move |_, window, cx| open_clicked_link(&checks, window, cx))
+                    .key_reach(
+                        keys,
+                        KeyLayer::Page,
+                        format!("ci-report-link:{index}"),
+                        None,
+                        PILL_RING_RADIUS,
+                        colors,
+                        move |this, window, cx| this.open_browser_url(&key_url, window, cx),
+                    )
                     .child(div().size(px(6.0)).rounded_full().bg(rgb(tone)))
                     .child(
                         div()
@@ -26110,17 +26136,23 @@ impl XdDesktop {
                             Some(&copy_keys),
                         ))
                     }
-                    _ if message.role == "tool" && activity::is_ci_run(&message.content) => Some(
-                        Self::render_ci_card(colors, ActivityCard::parse(&message.content), index),
-                    ),
+                    _ if message.role == "tool" && activity::is_ci_run(&message.content) => {
+                        Some(Self::render_ci_card(
+                            colors,
+                            ActivityCard::parse(&message.content),
+                            index,
+                            &copy_keys,
+                        ))
+                    }
                     _ if message.role == "user" => activity::agent_report(&message.content)
                         .map(|report| {
                             let live = agent_chats.get(&report.chat);
                             Self::render_agent_report(colors, report, live, index, Some(&copy_keys))
                         })
                         .or_else(|| {
-                            activity::ci_report(&message.content)
-                                .map(|report| Self::render_ci_report(colors, report, index))
+                            activity::ci_report(&message.content).map(|report| {
+                                Self::render_ci_report(colors, report, index, &copy_keys)
+                            })
                         }),
                     _ => None,
                 };
@@ -39915,6 +39947,52 @@ diff --git a/b.rs b/b.rs\n@@ -1 +1 @@\n+b\n",
             assert!(desktop.model.working, "the chat behind keeps its turn");
             assert_eq!(desktop.subagent_actions.get("toolu_1"), Some(&"Stopping"));
         });
+    }
+
+    #[gpui::test]
+    fn the_ci_card_and_report_open_their_checks_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (desktop, cx) = keyboard_window(cx);
+        keyboard_chat(&desktop, cx);
+        desktop.update(cx, |desktop, cx| {
+            desktop.transcript_snapshot.messages = Arc::new(vec![
+                Message::new(
+                    Some(1),
+                    "tool",
+                    "ci_run\n{\"url\":\"https://github.com/o/r/pull/7\",\"number\":7,\"status\":\"passed\"}",
+                    None,
+                ),
+                Message::new(
+                    Some(2),
+                    "user",
+                    "[xd] CI passed on https://github.com/o/r/pull/8 at abc.",
+                    None,
+                ),
+            ]);
+            desktop.transcript_snapshot.sync_derived_rows();
+            desktop.sync_transcript_count(true);
+            cx.notify();
+        });
+        redraw(cx);
+        for (id, key, url) in [
+            (
+                "ci-card-head:0",
+                "enter",
+                "https://github.com/o/r/pull/7/checks",
+            ),
+            (
+                "ci-report-link:1",
+                "space",
+                "https://github.com/o/r/pull/8/checks",
+            ),
+        ] {
+            tab_to(&desktop, cx, id);
+            cx.simulate_keystrokes(key);
+            redraw(cx);
+            desktop.read_with(cx, |desktop, cx| {
+                let pane = desktop.browser_panes[&desktop.browser_scope_key()].read(cx);
+                assert_eq!(pane.current_url().as_deref(), Some(url));
+            });
+        }
     }
 
     #[gpui::test]
