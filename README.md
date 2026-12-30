@@ -173,8 +173,12 @@ Windows builds use `scripts/build-windows.ps1`, which packages the app as an MSI
 WiX 3 around a matching static Linux host from `scripts/build-windows-host.sh`. The
 `windows` GitHub Actions workflow builds both parts, installs the MSI, drives the
 installed window with real pointer input (`scripts/test-windows-ui.ps1`), and checks
-a real Windows-to-WSL connection. `scripts/build-windows-icon.sh` regenerates the
-Windows icon from the app's vector artwork.
+a real Windows-to-WSL connection.
+
+After changing the app's SVG, run `scripts/build-windows-icon.sh` and
+`scripts/build-macos-icon.sh`. Commit both icons and the macOS checksum file.
+The macOS build uses the checked-in PNG to generate its ICNS file with `sips`
+and `iconutil`.
 
 ## Acknowledgements
 

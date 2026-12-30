@@ -55,7 +55,7 @@ case "$(uname -m)" in
     ;;
 esac
 
-for command in cargo codesign iconutil rsvg-convert shasum sips; do
+for command in cargo codesign iconutil shasum sips; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "build-macos: $command is required" >&2
     exit 1
@@ -78,6 +78,10 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 mkdir -p "$OUT"
 
 cd "$ROOT"
+# Intel macOS runners build librsvg and its toolchain from source. Check the
+# committed render against the shared SVG before starting the Rust builds.
+./scripts/build-macos-icon.sh --check
+
 DESKTOP_PROFILE=$PROFILE
 [ "$DESKTOP_PROFILE" != dev ] || DESKTOP_PROFILE=nightly
 XD_BUILD_PROFILE="$DESKTOP_PROFILE" XD_COMMIT="$COMMIT" \
@@ -119,13 +123,9 @@ sed \
   -e "s|@BUILD_VERSION@|$BUILD_VERSION|g" \
   installer/macos/Info.plist.in > "$APP/Contents/Info.plist"
 
-# Finder requires an icns file. Generate it from the same vector artwork used
-# by Linux so both platforms keep one source of truth.
+# Finder requires an icns file. Size each entry from the 1024px render.
 ICONSET="$WORK/xd.iconset"
 mkdir -p "$ICONSET"
-rsvg-convert -w 1024 -h 1024 \
-  data/icons/hicolor/scalable/apps/com.restartfu.Xd.svg \
-  > "$WORK/icon-1024.png"
 for specification in \
   "16 icon_16x16.png" "32 icon_16x16@2x.png" \
   "32 icon_32x32.png" "64 icon_32x32@2x.png" \
@@ -134,7 +134,7 @@ for specification in \
   "512 icon_512x512.png" "1024 icon_512x512@2x.png"; do
   size=${specification%% *}
   name=${specification#* }
-  sips -z "$size" "$size" "$WORK/icon-1024.png" \
+  sips -z "$size" "$size" installer/macos/xd.png \
     --out "$ICONSET/$name" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/xd.icns"

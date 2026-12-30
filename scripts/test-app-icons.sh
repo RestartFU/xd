@@ -13,6 +13,7 @@ assert_contains() {
   fi
 }
 
+./scripts/build-macos-icon.sh --check
 assert_contains installer/macos/Info.plist.in '<string>xd.icns</string>'
 assert_contains installer/macos/Info.plist.in '<string>@BUILD_VERSION@</string>'
 assert_contains scripts/build-macos.sh 'BUILD_VERSION='

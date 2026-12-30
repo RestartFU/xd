@@ -266,7 +266,6 @@ jobs:
           PROFILE: release
           RUSTUP_TOOLCHAIN: 1.95.0
         run: |
-          brew install librsvg
           ./scripts/build-macos.sh
           ./scripts/smoke-macos.sh dist/macos/xd.app
 
