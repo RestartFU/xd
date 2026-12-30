@@ -23015,7 +23015,13 @@ impl XdDesktop {
     /// pull request, how its checks stand overall, and each check, always
     /// shown, since following them is what the card is for. It opens the
     /// pull request's checks.
-    fn render_ci_card(colors: ThemeColors, card: ActivityCard, index: usize) -> gpui::AnyElement {
+    fn render_ci_card(
+        colors: ThemeColors,
+        card: ActivityCard,
+        index: usize,
+        row_key: i64,
+        keys: &KeyTargets,
+    ) -> gpui::AnyElement {
         let tone = |kind: ActivityKind| match kind {
             ActivityKind::Running => colors.working,
             ActivityKind::Success => colors.done,
@@ -23023,7 +23029,7 @@ impl XdDesktop {
             ActivityKind::Finished => colors.faint,
         };
         let failed = card.kind == ActivityKind::Failure;
-        let url = card.url.clone();
+        let url = card.url;
         let checks = card
             .items
             .into_iter()
@@ -23091,8 +23097,18 @@ impl XdDesktop {
                     .items_center()
                     .gap_2()
                     .when_some(url, |head, url| {
+                        let key_url = url.clone();
                         head.cursor_pointer()
                             .on_click(move |_, window, cx| open_clicked_link(&url, window, cx))
+                            .key_reach(
+                                keys,
+                                KeyLayer::Page,
+                                format!("ci-card-head:{row_key}"),
+                                Some("Open CI checks".into()),
+                                FOCUS_RING_RADIUS,
+                                colors,
+                                move |this, window, cx| this.open_browser_url(&key_url, window, cx),
+                            )
                     })
                     .child(
                         div()
@@ -23886,6 +23902,8 @@ impl XdDesktop {
         colors: ThemeColors,
         report: activity::CiReport,
         index: usize,
+        row_key: i64,
+        keys: &KeyTargets,
     ) -> gpui::AnyElement {
         let (label, tone) = match report.outcome {
             activity::CiOutcome::Passed => ("CI passed", colors.done),
@@ -23893,6 +23911,7 @@ impl XdDesktop {
             activity::CiOutcome::Stopped => ("Stopped watching CI", colors.faint),
         };
         let checks = format!("{}/checks", report.url);
+        let key_url = checks.clone();
         div()
             .id(("ci-report", index))
             .w_full()
@@ -23920,6 +23939,15 @@ impl XdDesktop {
                             .text_color(rgb(colors.text))
                     })
                     .on_click(move |_, window, cx| open_clicked_link(&checks, window, cx))
+                    .key_reach(
+                        keys,
+                        KeyLayer::Page,
+                        format!("ci-report-link:{row_key}"),
+                        Some("Open CI checks".into()),
+                        PILL_RING_RADIUS,
+                        colors,
+                        move |this, window, cx| this.open_browser_url(&key_url, window, cx),
+                    )
                     .child(div().size(px(6.0)).rounded_full().bg(rgb(tone)))
                     .child(
                         div()
@@ -26110,17 +26138,30 @@ impl XdDesktop {
                             Some(&copy_keys),
                         ))
                     }
-                    _ if message.role == "tool" && activity::is_ci_run(&message.content) => Some(
-                        Self::render_ci_card(colors, ActivityCard::parse(&message.content), index),
-                    ),
+                    _ if message.role == "tool" && activity::is_ci_run(&message.content) => {
+                        Some(Self::render_ci_card(
+                            colors,
+                            ActivityCard::parse(&message.content),
+                            index,
+                            messages.row_key(index),
+                            &copy_keys,
+                        ))
+                    }
                     _ if message.role == "user" => activity::agent_report(&message.content)
                         .map(|report| {
                             let live = agent_chats.get(&report.chat);
                             Self::render_agent_report(colors, report, live, index, Some(&copy_keys))
                         })
                         .or_else(|| {
-                            activity::ci_report(&message.content)
-                                .map(|report| Self::render_ci_report(colors, report, index))
+                            activity::ci_report(&message.content).map(|report| {
+                                Self::render_ci_report(
+                                    colors,
+                                    report,
+                                    index,
+                                    messages.row_key(index),
+                                    &copy_keys,
+                                )
+                            })
                         }),
                     _ => None,
                 };
@@ -39915,6 +39956,74 @@ diff --git a/b.rs b/b.rs\n@@ -1 +1 @@\n+b\n",
             assert!(desktop.model.working, "the chat behind keeps its turn");
             assert_eq!(desktop.subagent_actions.get("toolu_1"), Some(&"Stopping"));
         });
+    }
+
+    #[gpui::test]
+    fn the_ci_card_and_report_open_their_checks_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (desktop, cx) = keyboard_window(cx);
+        keyboard_chat(&desktop, cx);
+        let splice = |range: std::ops::Range<usize>,
+                      rows: Vec<Message>,
+                      cx: &mut gpui::VisualTestContext| {
+            desktop.update(cx, |desktop, cx| {
+                let count = rows.len();
+                let snapshot = &mut desktop.transcript_snapshot;
+                Arc::make_mut(&mut snapshot.messages).splice(range.clone(), rows);
+                snapshot.sync_derived_rows();
+                desktop.transcript.splice(range, count);
+                cx.notify();
+            });
+            redraw(cx);
+        };
+        let card = |id, number| {
+            Message::new(
+                Some(id),
+                "tool",
+                format!(
+                    "ci_run\n{{\"url\":\"https://github.com/o/r/pull/{number}\",\"number\":{number},\"status\":\"passed\"}}"
+                ),
+                None,
+            )
+        };
+        let report = |id, number| {
+            Message::new(
+                Some(id),
+                "user",
+                format!("[xd] CI passed on https://github.com/o/r/pull/{number} at abc."),
+                None,
+            )
+        };
+        let open = |key: &str, url: &str, cx: &mut gpui::VisualTestContext| {
+            assert!(named_under_ring(&desktop, cx));
+            cx.simulate_keystrokes(key);
+            redraw(cx);
+            desktop.read_with(cx, |desktop, cx| {
+                let pane = desktop.browser_panes[&desktop.browser_scope_key()].read(cx);
+                assert_eq!(pane.current_url().as_deref(), Some(url));
+            });
+        };
+
+        let count = desktop.read_with(cx, |desktop, _| desktop.transcript_snapshot.len());
+        splice(
+            0..count,
+            vec![card(11, 7), report(12, 8), report(13, 9)],
+            cx,
+        );
+        // An older page puts another card in the focused card's old position.
+        tab_to(&desktop, cx, "ci-card-head:11");
+        splice(0..0, vec![card(10, 6)], cx);
+        open("enter", "https://github.com/o/r/pull/7/checks", cx);
+
+        // Trimming that page puts the next report in the focused report's old position.
+        tab_to(&desktop, cx, "ci-report-link:12");
+        splice(0..1, vec![], cx);
+        open("space", "https://github.com/o/r/pull/8/checks", cx);
+
+        // If the focused report itself goes away, its successor must not inherit the ring.
+        tab_to(&desktop, cx, "ci-report-link:12");
+        splice(1..2, vec![], cx);
+        redraw(cx);
+        assert_eq!(ring(&desktop, cx), None);
     }
 
     #[gpui::test]
